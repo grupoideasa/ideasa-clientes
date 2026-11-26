@@ -6,7 +6,9 @@
     "dev": "node --use-system-ca node_modules/next/dist/bin/next dev -p 3000",
     "build": "next build",
     "start": "node --use-system-ca node_modules/next/dist/bin/next start -p 3000",
-    "lint": "eslint \"src/**/*.{js,jsx}\""
+    "lint": "eslint \"src/**/*.{js,jsx}\"",
+    "test:orders": "node --experimental-vm-modules --use-system-ca scripts/check-orders.cjs",
+    "test:wompi": "node --experimental-vm-modules --use-system-ca scripts/check-wompi-persistence.cjs"
   },
   "dependencies": {
     "next": "^16.2.11",

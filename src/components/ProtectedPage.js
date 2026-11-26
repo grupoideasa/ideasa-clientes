@@ -4,7 +4,7 @@ export function withClientSession() {
   return async function getServerSideProps({ req }) {
     const session = getClientSession(req)
 
-    if (!session) {
+    if (!session || !session.roles?.some(role => ['cliente', 'admin_clientes'].includes(role))) {
       return {
         redirect: {
           destination: '/clientes',

@@ -6,7 +6,10 @@ export default async function handler(req, res) {
 
   const valid = validateWompiEvent(req, req.body)
   const transaction = req.body?.data?.transaction || {}
-  const eventId = `${req.body?.event || 'event'}:${transaction.id || 'without-id'}:${req.body?.timestamp || Date.now()}`
+  const checksum = String(req.headers['x-event-checksum'] || req.body?.signature?.checksum || 'unsigned').toLowerCase()
+  const eventId = `${req.body?.event || 'event'}:${transaction.id || 'without-id'}:${transaction.status || 'unknown'}:${
+    req.body?.timestamp || Date.now()
+  }:${checksum.slice(0, 16)}`
 
   try {
     await recordGatewayEvent({
@@ -36,6 +39,6 @@ export default async function handler(req, res) {
 
     res.status(200).json({ ok: true })
   } catch (error) {
-    sendApiError(res, error)
+    sendApiError(res, error, error.status || 500)
   }
 }

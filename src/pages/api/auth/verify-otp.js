@@ -1,6 +1,6 @@
 import { allowMethods, sendApiError } from '../../../lib/server/api'
 import {
-  findAdminByEmail,
+  findPortalStaffByEmail,
   getLatestAdminAccessCode,
   incrementAdminAccessCodeAttempts,
   markAdminAccessCodeUsed
@@ -92,7 +92,7 @@ export default async function handler(req, res) {
     }
 
     if (isAdminLogin) {
-      const admin = accessCode.admin || (await findAdminByEmail(identifier))
+      const admin = accessCode.admin || (await findPortalStaffByEmail(identifier))
 
       if (!admin) {
         res.status(401).json({ error: 'No pudimos crear la sesión.' })
@@ -101,7 +101,9 @@ export default async function handler(req, res) {
       }
 
       res.setHeader('Set-Cookie', createAdminSessionCookie(admin))
-      res.status(200).json({ ok: true, redirectTo: '/admin-clientes' })
+      res
+        .status(200)
+        .json({ ok: true, redirectTo: admin.rol === 'admin' ? '/admin-clientes' : '/admin-clientes/pedidos' })
 
       return
     }

@@ -29,7 +29,12 @@ export default async function handler(req, res) {
       return
     }
 
-    const provider = req.body?.provider === 'mercadopago' ? 'mercadopago' : 'wompi'
+    const provider = req.body?.provider ?? 'wompi'
+
+    if (provider !== 'wompi') {
+      res.status(400).json({ error: 'Metodo no disponible. Usa Wompi o el flujo de pago manual Bre-B.' })
+      return
+    }
     const requestedInvoices = Array.isArray(req.body?.invoices) ? req.body.invoices : []
 
     if (requestedInvoices.length === 0) {
@@ -60,6 +65,6 @@ export default async function handler(req, res) {
 
     res.status(201).json({ order })
   } catch (error) {
-    sendApiError(res, error)
+    sendApiError(res, error, error.status || 500)
   }
 }

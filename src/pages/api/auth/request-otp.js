@@ -1,5 +1,5 @@
 import { allowMethods, getRequestMeta } from '../../../lib/server/api'
-import { findAdminByEmail, insertAdminAccessCode } from '../../../lib/server/admin-data'
+import { findPortalStaffByEmail, insertAdminAccessCode } from '../../../lib/server/admin-data'
 import { findClientByDocument, insertAccessCode } from '../../../lib/server/client-data'
 import { saveDevAccessCode, saveDevAdminAccessCode } from '../../../lib/server/dev-otp-store'
 import { sendOtpEmail } from '../../../lib/server/mail'
@@ -24,7 +24,7 @@ export default async function handler(req, res) {
 
   try {
     if (identifier) {
-      const account = isAdminLogin ? await findAdminByEmail(identifier) : await findClientByDocument(identifier)
+      const account = isAdminLogin ? await findPortalStaffByEmail(identifier) : await findClientByDocument(identifier)
 
       if (account?.email) {
         emailHint = maskEmail(account.email)

@@ -1,28 +1,34 @@
 import crypto from 'crypto'
 
-import {
-  getDevOrderDetails,
-  getDevPaymentOrderForClient,
-  listDevPaymentOrders,
-  saveDevPaymentAttempt,
-  saveDevPaymentOrder
-} from './dev-payment-store'
-import { getEnv, portalUrl, requireEnv } from './env'
-import { hasuraRequest } from './hasura'
+import { getEnv, portalUrl } from './env'
+import { hasuraRequest as request } from './hasura'
 
 const WOMPI_COMPANY_CODES = ['002', '003']
-const STATELESS_ORDER_PREFIX = 'stateless-order:'
 
-function base64UrlEncode(value) {
-  return Buffer.from(value).toString('base64url')
+function persistenceError() {
+  return Object.assign(
+    new Error(
+      'No pudimos guardar o verificar el registro del pago. Intenta de nuevo mas tarde; no realices otro pago si ya pagaste.'
+    ),
+    { status: 503 }
+  )
 }
 
-function base64UrlDecode(value) {
-  return Buffer.from(value, 'base64url').toString('utf8')
+async function hasuraRequest(query, variables) {
+  try {
+    return await request(query, variables, { sensitive: true })
+  } catch {
+    throw persistenceError()
+  }
 }
 
-function paymentPersistenceOptional() {
-  return getEnv('PAYMENT_PERSISTENCE_OPTIONAL', 'true') === 'true'
+function persistentId(value) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value || ''))
+}
+
+function stableId(...parts) {
+  const hex = sha256(JSON.stringify(['wompi-persistence-v1', ...parts])).slice(0, 32)
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20)}`
 }
 
 function sha256(value) {
@@ -33,108 +39,7 @@ function jsonText(value) {
   if (value === undefined || value === null) return null
   if (typeof value === 'string') return value
 
-  try {
-    return JSON.stringify(value)
-  } catch (error) {
-    return JSON.stringify({ serializationError: true })
-  }
-}
-
-function signPaymentPayload(payload) {
-  return crypto.createHmac('sha256', requireEnv('CLIENT_SESSION_SECRET')).update(payload).digest('base64url')
-}
-
-function createSignedPaymentToken(data) {
-  const payload = base64UrlEncode(JSON.stringify(data))
-  const signature = signPaymentPayload(payload)
-
-  return `${STATELESS_ORDER_PREFIX}${payload}.${signature}`
-}
-
-function readSignedPaymentToken(token) {
-  const rawToken = String(token || '')
-
-  if (!rawToken.startsWith(STATELESS_ORDER_PREFIX)) return null
-
-  const [payload, signature] = rawToken.slice(STATELESS_ORDER_PREFIX.length).split('.')
-
-  if (!payload || !signature || !constantTimeEqual(signPaymentPayload(payload), signature)) return null
-
-  let data
-
-  try {
-    data = JSON.parse(base64UrlDecode(payload))
-  } catch (error) {
-    return null
-  }
-
-  if (data.type !== 'payment_order' || !data.exp || data.exp < Math.floor(Date.now() / 1000)) return null
-
-  return data
-}
-
-function createStatelessPaymentOrder({ codCliente, documento, invoices, provider, reference, amountInCents }) {
-  const now = new Date().toISOString()
-  const details = invoices.map((invoice, index) => ({
-    id: `stateless-detail-${index + 1}`,
-    orden_pago_id: '',
-    empresa: invoice.empresa,
-    serie: invoice.serie,
-    numero: String(invoice.numero),
-    importe_centavos: invoice.importeCentavos,
-    fecha_vencimiento: invoice.fechaVencimiento
-  }))
-  const token = createSignedPaymentToken({
-    type: 'payment_order',
-    version: 1,
-    exp: Math.floor(Date.now() / 1000) + 30 * 60,
-    codCliente,
-    documento,
-    referencia: reference,
-    totalCentavos: amountInCents,
-    moneda: 'COP',
-    proveedorPreferido: provider,
-    creadoEn: now,
-    details
-  })
-
-  return {
-    id: token,
-    cod_cliente: codCliente,
-    documento,
-    referencia: reference,
-    total_centavos: amountInCents,
-    moneda: 'COP',
-    estado: 'creada_sin_persistencia',
-    proveedor_preferido: provider,
-    creado_en: now,
-    actualizado_en: now,
-    details,
-    persistenceSkipped: true
-  }
-}
-
-function orderFromStatelessToken(token) {
-  const data = readSignedPaymentToken(token)
-
-  if (!data) return null
-
-  const details = Array.isArray(data.details) ? data.details.map(detail => ({ ...detail, orden_pago_id: token })) : []
-
-  return {
-    id: token,
-    cod_cliente: data.codCliente,
-    documento: data.documento,
-    referencia: data.referencia,
-    total_centavos: data.totalCentavos,
-    moneda: data.moneda || 'COP',
-    estado: 'creada_sin_persistencia',
-    proveedor_preferido: data.proveedorPreferido,
-    creado_en: data.creadoEn,
-    actualizado_en: data.creadoEn,
-    details,
-    persistenceSkipped: true
-  }
+  return JSON.stringify(value)
 }
 
 function constantTimeEqual(a, b) {
@@ -148,16 +53,6 @@ function getNestedValue(source, path) {
   return path
     .split('.')
     .reduce((value, key) => (value === undefined || value === null ? undefined : value[key]), source)
-}
-
-function parseMercadoPagoSignature(header = '') {
-  return header.split(',').reduce((parts, item) => {
-    const [key, value] = item.split('=')
-
-    if (key && value) parts[key.trim()] = value.trim()
-
-    return parts
-  }, {})
 }
 
 function getScopedEnv(name, companyCode) {
@@ -222,6 +117,34 @@ function resolveSingleCompanyForWompi(invoices) {
   }
 
   return companies[0]
+}
+
+function validateOrderDetails(details, amountInCents) {
+  if (
+    !Array.isArray(details) ||
+    details.length === 0 ||
+    !Number.isSafeInteger(Number(amountInCents)) ||
+    Number(amountInCents) <= 0
+  ) {
+    throw new Error('La orden no tiene un detalle de facturas completo.')
+  }
+  const company = resolveSingleCompanyForWompi(details)
+  const keys = new Set(
+    details.map(detail => JSON.stringify([detail.empresa, detail.serie || '', String(detail.numero)]))
+  )
+  const total = details.reduce((sum, detail) => sum + Number(detail.importe_centavos), 0)
+  if (
+    !WOMPI_COMPANY_CODES.includes(company) ||
+    keys.size !== details.length ||
+    details.some(
+      detail => !Number.isSafeInteger(Number(detail.importe_centavos)) || Number(detail.importe_centavos) <= 0
+    ) ||
+    !Number.isSafeInteger(total) ||
+    total !== Number(amountInCents)
+  ) {
+    throw new Error('Las facturas guardadas no coinciden con el total de la orden.')
+  }
+  return company
 }
 
 function buildWompiRedirectUrl({ reference, companyCode }) {
@@ -296,102 +219,18 @@ export function validateWompiEvent(req, event) {
   return secrets.some(({ secret }) => constantTimeEqual(sha256(`${signedPayload}${secret}`), checksum))
 }
 
-export function validateMercadoPagoEvent(req) {
-  const signatureHeader = Array.isArray(req.headers['x-signature'])
-    ? req.headers['x-signature'][0]
-    : req.headers['x-signature']
-  const requestId = Array.isArray(req.headers['x-request-id'])
-    ? req.headers['x-request-id'][0]
-    : req.headers['x-request-id']
-  const dataId = req.query['data.id'] || req.body?.data?.id
-  const parts = parseMercadoPagoSignature(signatureHeader)
-
-  if (!parts.ts || !parts.v1) return false
-
-  const manifestParts = []
-
-  if (dataId) manifestParts.push(`id:${dataId}`)
-  if (requestId) manifestParts.push(`request-id:${requestId}`)
-  manifestParts.push(`ts:${parts.ts}`)
-
-  const manifest = `${manifestParts.join(';')};`
-  const expected = crypto.createHmac('sha256', requireEnv('MERCADOPAGO_WEBHOOK_SECRET')).update(manifest).digest('hex')
-
-  return constantTimeEqual(expected, parts.v1)
-}
-
-export async function createMercadoPagoPreference({ reference, amountInCents, currency = 'COP', customer }) {
-  const accessToken = requireEnv('MERCADOPAGO_ACCESS_TOKEN')
-  const response = await fetch('https://api.mercadopago.com/checkout/preferences', {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${accessToken}`,
-      'content-type': 'application/json'
-    },
-    body: JSON.stringify({
-      items: [
-        {
-          title: `Pago facturas IDEASA ${reference}`,
-          quantity: 1,
-          currency_id: currency,
-          unit_price: amountInCents / 100
-        }
-      ],
-      payer: {
-        email: customer?.email
-      },
-      external_reference: reference,
-      notification_url: `${portalUrl()}/api/webhooks/mercadopago?source_news=webhooks`,
-      back_urls: {
-        success: `${portalUrl()}/clientes/pagos/resultado?provider=mercadopago&reference=${encodeURIComponent(
-          reference
-        )}&status=success`,
-        pending: `${portalUrl()}/clientes/pagos/resultado?provider=mercadopago&reference=${encodeURIComponent(
-          reference
-        )}&status=pending`,
-        failure: `${portalUrl()}/clientes/pagos/resultado?provider=mercadopago&reference=${encodeURIComponent(
-          reference
-        )}&status=failure`
-      },
-      auto_return: 'approved'
-    })
-  })
-
-  const payload = await response.json().catch(() => ({}))
-
-  if (!response.ok) {
-    console.error('Mercado Pago preference failed', payload)
-    throw new Error('No pudimos iniciar el pago en Mercado Pago.')
-  }
-
-  return {
-    checkoutUrl: payload.init_point || payload.sandbox_init_point,
-    providerPayload: payload
-  }
-}
-
-export async function fetchMercadoPagoPayment(paymentId) {
-  const response = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
-    headers: {
-      authorization: `Bearer ${requireEnv('MERCADOPAGO_ACCESS_TOKEN')}`
-    }
-  })
-
-  const payload = await response.json().catch(() => ({}))
-
-  if (!response.ok) {
-    console.error('Mercado Pago payment fetch failed', payload)
-    throw new Error('No pudimos validar el pago en Mercado Pago.')
-  }
-
-  return payload
-}
-
 export function generatePaymentReference(identifier) {
   return `IDEASA-${identifier}-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`
 }
 
-export function generateReceiptNumber(reference) {
+export function generateReceiptNumber(reference, transactionId) {
+  if (transactionId) {
+    return `CP-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${sha256(
+      JSON.stringify([reference, transactionId])
+    )
+      .slice(0, 16)
+      .toUpperCase()}`
+  }
   return `CP-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(reference || '')
     .replace(/[^0-9a-zA-Z]/g, '')
     .slice(-8)
@@ -399,25 +238,30 @@ export function generateReceiptNumber(reference) {
 }
 
 export async function createPaymentOrder({ codCliente, documento, invoices, provider }) {
+  if (provider !== 'wompi') throw new Error('Solo Wompi esta habilitado para pagos por pasarela.')
+
   const amountInCents = invoices.reduce((total, invoice) => total + invoice.importeCentavos, 0)
 
-  if (amountInCents <= 0) {
+  if (!Number.isSafeInteger(amountInCents) || amountInCents <= 0 || amountInCents > 2147483647) {
     throw new Error('Selecciona al menos una factura con saldo pendiente.')
   }
 
-  if (provider === 'wompi') {
-    resolveSingleCompanyForWompi(invoices)
-  }
+  const details = invoices.map(invoice => ({
+    empresa: invoice.empresa,
+    serie: invoice.serie,
+    numero: String(invoice.numero),
+    importe_centavos: invoice.importeCentavos,
+    fecha_vencimiento: invoice.fechaVencimiento
+  }))
+  validateOrderDetails(details, amountInCents)
 
   const reference = generatePaymentReference(documento || codCliente)
-  let savedOrder
-
-  try {
-    const order = await hasuraRequest(
-      `
+  const order = await hasuraRequest(
+    `
         mutation CreatePaymentOrder($object: ordenes_pago_insert_input!) {
           insert_ordenes_pago_one(object: $object) {
             id
+            origen_portal
             cod_cliente
             referencia
             total_centavos
@@ -428,91 +272,52 @@ export async function createPaymentOrder({ codCliente, documento, invoices, prov
           }
         }
       `,
-      {
-        object: {
-          cod_cliente: codCliente,
-          documento,
-          referencia: reference,
-          proveedor_preferido: provider,
-          total_centavos: amountInCents,
-          moneda: 'COP',
-          estado: 'creada'
-        }
+    {
+      object: {
+        cod_cliente: codCliente,
+        documento,
+        referencia: reference,
+        proveedor_preferido: provider,
+        origen_portal: 'CLIENTES',
+        total_centavos: amountInCents,
+        moneda: 'COP',
+        estado: 'creada'
       }
-    )
+    }
+  )
 
-    savedOrder = order.insert_ordenes_pago_one
+  const savedOrder = order.insert_ordenes_pago_one
+  if (!persistentId(savedOrder?.id)) throw persistenceError()
 
-    await hasuraRequest(
-      `
+  const savedDetails = await hasuraRequest(
+    `
         mutation InsertPaymentOrderDetails($objects: [ordenes_pago_detalle_insert_input!]!) {
           insert_ordenes_pago_detalle(objects: $objects) {
             affected_rows
           }
         }
       `,
-      {
-        objects: invoices.map(invoice => ({
-          orden_pago_id: savedOrder.id,
-          empresa: invoice.empresa,
-          serie: invoice.serie,
-          numero: String(invoice.numero),
-          importe_centavos: invoice.importeCentavos,
-          fecha_vencimiento: invoice.fechaVencimiento
-        }))
-      }
-    )
-  } catch (error) {
-    const devOrder = saveDevPaymentOrder({
-      codCliente,
-      reference,
-      amountInCents,
-      currency: 'COP',
-      provider,
-      invoices
-    })
-
-    if (!devOrder) {
-      if (!paymentPersistenceOptional()) throw error
-
-      console.warn('Payment order created without persistence', error.message)
-
-      return createStatelessPaymentOrder({
-        codCliente,
-        documento,
-        invoices,
-        provider,
-        reference,
-        amountInCents
-      })
+    {
+      objects: details.map(detail => ({
+        orden_pago_id: savedOrder.id,
+        ...detail
+      }))
     }
-
-    console.warn('Payment order stored in development memory fallback', error.message)
-
-    return devOrder
-  }
+  )
+  if (savedDetails.insert_ordenes_pago_detalle?.affected_rows !== details.length) throw persistenceError()
 
   return savedOrder
 }
 
 export async function getPaymentOrderForClient({ id, codCliente, codClientes }) {
-  const statelessOrder = orderFromStatelessToken(id)
+  if (!persistentId(id)) return null
   const allowedCodClientes = Array.isArray(codClientes) && codClientes.length > 0 ? codClientes : [codCliente]
-
-  if (statelessOrder) {
-    if (!allowedCodClientes.map(String).includes(String(statelessOrder.cod_cliente))) return null
-
-    return statelessOrder
-  }
-
-  let data
-
-  try {
-    data = await hasuraRequest(
-      `
+  const data = await hasuraRequest(
+    `
         query GetPaymentOrderForClient($id: uniqueidentifier!) {
           ordenes_pago_by_pk(id: $id) {
             id
+            origen_portal
             cod_cliente
             referencia
             total_centavos
@@ -522,17 +327,8 @@ export async function getPaymentOrderForClient({ id, codCliente, codClientes }) 
           }
         }
       `,
-      { id }
-    )
-  } catch (error) {
-    const devOrder = getDevPaymentOrderForClient({ id, codCliente, codClientes })
-
-    if (!devOrder) throw error
-
-    console.warn('Payment order loaded from development memory fallback', error.message)
-
-    return devOrder
-  }
+    { id }
+  )
 
   const order = data.ordenes_pago_by_pk
 
@@ -546,12 +342,12 @@ export async function listPaymentOrders(codClientes) {
 
   if (ids.length === 0) return { ordenes: [], pagos: [] }
 
-  try {
-    const data = await hasuraRequest(
-      `
+  const data = await hasuraRequest(
+    `
         query ListPaymentOrders($codClientes: [Int!]) {
           ordenes_pago(where: { cod_cliente: { _in: $codClientes } }, order_by: { creado_en: desc }, limit: 30) {
             id
+            origen_portal
             referencia
             total_centavos
             moneda
@@ -573,21 +369,12 @@ export async function listPaymentOrders(codClientes) {
           }
         }
       `,
-      { codClientes: ids }
-    )
+    { codClientes: ids }
+  )
 
-    return {
-      ordenes: data.ordenes_pago || [],
-      pagos: data.pagos || []
-    }
-  } catch (error) {
-    const history = listDevPaymentOrders(ids)
-
-    if (!history) throw error
-
-    console.warn('Payment history loaded from development memory fallback', error.message)
-
-    return history
+  return {
+    ordenes: data.ordenes_pago || [],
+    pagos: data.pagos || []
   }
 }
 
@@ -597,6 +384,7 @@ export async function listAdminPaymentSummary() {
       query ListAdminPaymentSummary {
         ordenes_pago(order_by: { creado_en: desc }, limit: 30) {
           id
+          origen_portal
           cod_cliente
           referencia
           total_centavos
@@ -679,17 +467,9 @@ export async function getPaymentReceiptByNumber(receiptNumber, codClientes) {
 }
 
 export async function insertPaymentAttempt({ order, provider, checkoutUrl, providerPayload }) {
-  if (order?.persistenceSkipped) {
-    return {
-      id: `stateless-attempt-${Date.now()}`,
-      checkout_url: checkoutUrl,
-      estado: 'iniciado_sin_persistencia'
-    }
-  }
-
-  try {
-    const data = await hasuraRequest(
-      `
+  if (!persistentId(order?.id) || order.persistenceSkipped || provider !== 'wompi') throw persistenceError()
+  const data = await hasuraRequest(
+    `
         mutation InsertPaymentAttempt($object: intentos_pago_insert_input!) {
           insert_intentos_pago_one(object: $object) {
             id
@@ -698,64 +478,31 @@ export async function insertPaymentAttempt({ order, provider, checkoutUrl, provi
           }
         }
       `,
-      {
-        object: {
-          orden_pago_id: order.id,
-          proveedor: provider,
-          referencia: order.referencia,
-          estado: 'iniciado',
-          checkout_url: checkoutUrl,
-          respuesta_pasarela: jsonText(providerPayload)
-        }
-      }
-    )
-
-    return data.insert_intentos_pago_one
-  } catch (error) {
-    const devAttempt = saveDevPaymentAttempt({ order, provider, checkoutUrl, providerPayload })
-
-    if (!devAttempt) {
-      if (!paymentPersistenceOptional()) throw error
-
-      console.warn('Payment attempt created without persistence', error.message)
-
-      return {
-        id: `stateless-attempt-${Date.now()}`,
+    {
+      object: {
+        orden_pago_id: order.id,
+        proveedor: provider,
+        referencia: order.referencia,
+        estado: 'iniciado',
         checkout_url: checkoutUrl,
-        estado: 'iniciado_sin_persistencia'
+        respuesta_pasarela: jsonText(providerPayload)
       }
     }
+  )
 
-    console.warn('Payment attempt stored in development memory fallback', error.message)
-
-    return devAttempt
-  }
+  const attempt = data.insert_intentos_pago_one
+  if (!persistentId(attempt?.id) || attempt.checkout_url !== checkoutUrl) throw persistenceError()
+  return attempt
 }
 
-export async function getPaymentOrderCompanyForWompi(orderId) {
-  let details
-
-  try {
-    details = await getOrderDetails(orderId)
-  } catch (error) {
-    details = getDevOrderDetails(orderId)
-
-    if (!details) throw error
-
-    console.warn('Payment order details loaded from development memory fallback', error.message)
-  }
-
-  return resolveSingleCompanyForWompi(details)
+export async function getPaymentOrderCompanyForWompi(orderId, amountInCents) {
+  return validateOrderDetails(await getOrderDetails(orderId), amountInCents)
 }
 
 async function getOrderDetails(orderId) {
-  const statelessOrder = orderFromStatelessToken(orderId)
-
-  if (statelessOrder) return statelessOrder.details
-
-  try {
-    const data = await hasuraRequest(
-      `
+  if (!persistentId(orderId)) throw persistenceError()
+  const data = await hasuraRequest(
+    `
         query GetOrderDetails($orderId: uniqueidentifier!) {
           ordenes_pago_detalle(where: { orden_pago_id: { _eq: $orderId } }) {
             id
@@ -766,22 +513,48 @@ async function getOrderDetails(orderId) {
           }
         }
       `,
-      { orderId }
-    )
+    { orderId }
+  )
 
-    return data.ordenes_pago_detalle || []
-  } catch (error) {
-    const details = getDevOrderDetails(orderId)
+  return data.ordenes_pago_detalle || []
+}
 
-    if (!details) throw error
+async function findGatewayEvent(provider, eventId) {
+  const data = await hasuraRequest(
+    `query FindGatewayEvent($provider: String!, $eventId: String!) {
+    eventos_pasarela(where: { proveedor: { _eq: $provider }, evento_id: { _eq: $eventId } }, limit: 1) {
+      id firma_valida payload
+    }
+  }`,
+    { provider, eventId }
+  )
+  return data.eventos_pasarela?.[0] || null
+}
 
-    return details
+function sameEvent(event, payload, valid) {
+  if (!event || event.firma_valida !== valid) return false
+  const stored = typeof event.payload === 'string' ? JSON.parse(event.payload) : event.payload
+  function canonical(value) {
+    if (Array.isArray(value)) return value.map(canonical)
+    if (value && typeof value === 'object')
+      return Object.fromEntries(
+        Object.keys(value)
+          .sort()
+          .map(key => [key, canonical(value[key])])
+      )
+    return value
   }
+  return JSON.stringify(canonical(stored)) === JSON.stringify(canonical(payload))
 }
 
 export async function recordGatewayEvent({ provider, eventId, headers, payload, valid }) {
+  const existing = await findGatewayEvent(provider, eventId)
+  if (existing) {
+    if (!sameEvent(existing, payload, valid)) throw new Error('El evento guardado no coincide con la notificacion.')
+    return existing
+  }
   try {
-    await hasuraRequest(
+    const data = await hasuraRequest(
       `
         mutation RecordGatewayEvent($object: eventos_pasarela_insert_input!) {
           insert_eventos_pasarela_one(object: $object) {
@@ -791,6 +564,7 @@ export async function recordGatewayEvent({ provider, eventId, headers, payload, 
       `,
       {
         object: {
+          id: stableId('event', provider, eventId),
           proveedor: provider,
           evento_id: eventId,
           headers: jsonText(headers),
@@ -799,16 +573,13 @@ export async function recordGatewayEvent({ provider, eventId, headers, payload, 
         }
       }
     )
+    const saved = data.insert_eventos_pasarela_one
+    if (!persistentId(saved?.id)) throw persistenceError()
+    return saved
   } catch (error) {
-    if (paymentPersistenceOptional()) {
-      console.warn('Gateway event received without persistence', error.message)
-
-      return
-    }
-
-    if (getDevOrderDetails('health-check') === null) throw error
-
-    console.warn('Gateway event skipped in development memory fallback', error.message)
+    const saved = await findGatewayEvent(provider, eventId)
+    if (sameEvent(saved, payload, valid)) return saved
+    throw error
   }
 }
 
@@ -818,12 +589,14 @@ async function findPaymentOrderByReference(reference) {
       query FindPaymentOrderByReference($reference: String!) {
         ordenes_pago(where: { referencia: { _eq: $reference } }, limit: 1) {
           id
+          origen_portal
           cod_cliente
           documento
           referencia
           total_centavos
           moneda
           estado
+          proveedor_preferido
         }
       }
     `,
@@ -845,6 +618,11 @@ async function findExistingPayment(provider, gatewayTransactionId) {
           limit: 1
         ) {
           id
+          orden_pago_id
+          referencia
+          total_centavos
+          moneda
+          comprobante_numero
         }
       }
     `,
@@ -855,9 +633,8 @@ async function findExistingPayment(provider, gatewayTransactionId) {
 }
 
 async function markPaymentAttemptsApproved({ provider, reference, gatewayTransactionId, payload }) {
-  try {
-    await hasuraRequest(
-      `
+  const data = await hasuraRequest(
+    `
         mutation MarkPaymentAttemptsApproved(
           $provider: String!
           $reference: String!
@@ -881,21 +658,79 @@ async function markPaymentAttemptsApproved({ provider, reference, gatewayTransac
           }
         }
       `,
-      {
-        provider,
-        reference,
-        gatewayTransactionId,
-        payload: jsonText(payload),
-        updatedAt: new Date().toISOString()
-      }
-    )
-  } catch (error) {
-    console.warn('Payment attempt could not be marked as approved', {
+    {
       provider,
       reference,
       gatewayTransactionId,
-      error: error.message
-    })
+      payload: jsonText(payload),
+      updatedAt: new Date().toISOString()
+    }
+  )
+  if (!(data.update_intentos_pago?.affected_rows > 0)) throw persistenceError()
+}
+
+async function getPaymentApplications(paymentId) {
+  const data = await hasuraRequest(
+    `query GetPaymentApplications($paymentId: uniqueidentifier!) {
+    pagos_aplicados(where: { pago_id: { _eq: $paymentId } }) {
+      id orden_pago_detalle_id empresa serie numero importe_centavos
+    }
+  }`,
+    { paymentId }
+  )
+  if (!Array.isArray(data.pagos_aplicados)) throw persistenceError()
+  return data.pagos_aplicados
+}
+
+function missingApplications(applications, details) {
+  const found = new Set()
+  for (const application of applications) {
+    const detail = details.find(item =>
+      application.orden_pago_detalle_id
+        ? item.id === application.orden_pago_detalle_id
+        : item.empresa === application.empresa &&
+          (item.serie || '') === (application.serie || '') &&
+          String(item.numero) === String(application.numero)
+    )
+    if (
+      !detail ||
+      found.has(detail.id) ||
+      detail.empresa !== application.empresa ||
+      (detail.serie || '') !== (application.serie || '') ||
+      String(detail.numero) !== String(application.numero) ||
+      Number(detail.importe_centavos) !== Number(application.importe_centavos)
+    ) {
+      throw new Error('La distribucion guardada del pago no coincide con las facturas. Requiere revision.')
+    }
+    found.add(detail.id)
+  }
+  return details.filter(detail => !found.has(detail.id))
+}
+
+async function ensurePaymentApplications(payment, details) {
+  const missing = missingApplications(await getPaymentApplications(payment.id), details)
+  if (!missing.length) return
+  try {
+    const result = await hasuraRequest(
+      `mutation InsertPaymentApplications($objects: [pagos_aplicados_insert_input!]!) {
+      insert_pagos_aplicados(objects: $objects) { affected_rows }
+    }`,
+      {
+        objects: missing.map(detail => ({
+          id: stableId('application', payment.id, detail.id),
+          pago_id: payment.id,
+          orden_pago_detalle_id: detail.id,
+          empresa: detail.empresa,
+          serie: detail.serie,
+          numero: detail.numero,
+          importe_centavos: detail.importe_centavos
+        }))
+      }
+    )
+    if (result.insert_pagos_aplicados?.affected_rows !== missing.length) throw persistenceError()
+  } catch (error) {
+    // Un reintento concurrente o una respuesta perdida puede haber guardado los cruces.
+    if (missingApplications(await getPaymentApplications(payment.id), details).length) throw error
   }
 }
 
@@ -907,63 +742,27 @@ export async function registerApprovedPayment({
   currency = 'COP',
   rawPayload
 }) {
-  let order
-
-  try {
-    order = await findPaymentOrderByReference(reference)
-  } catch (error) {
-    if (!paymentPersistenceOptional()) throw error
-
-    console.warn('Approved payment could not be persisted because payment tables are unavailable', {
-      provider,
-      reference,
-      gatewayTransactionId
-    })
-
-    return {
-      id: `stateless-payment-${gatewayTransactionId || Date.now()}`,
-      skippedPersistence: true
-    }
+  if (provider !== 'wompi' || !reference || !gatewayTransactionId || gatewayTransactionId === 'undefined') {
+    throw new Error('La notificacion del pago esta incompleta.')
   }
-
-  if (!order) {
-    if (paymentPersistenceOptional()) {
-      console.warn('Approved payment received without a persisted order', {
-        provider,
-        reference,
-        gatewayTransactionId
-      })
-
-      return {
-        id: `stateless-payment-${gatewayTransactionId || Date.now()}`,
-        skippedPersistence: true
-      }
-    }
-
-    throw new Error('La referencia de pago no existe.')
-  }
+  const order = await findPaymentOrderByReference(reference)
+  if (!order || order.proveedor_preferido !== 'wompi')
+    throw new Error('La referencia de pago no existe o no pertenece a Wompi.')
 
   if (Number(order.total_centavos) !== Number(amountInCents) || order.moneda !== currency) {
     throw new Error('El monto o la moneda del pago no coinciden con la orden.')
   }
 
-  const existingPayment = await findExistingPayment(provider, gatewayTransactionId)
+  const details = await getOrderDetails(order.id)
+  validateOrderDetails(details, order.total_centavos)
+  let payment = await findExistingPayment(provider, gatewayTransactionId)
 
-  if (existingPayment) {
-    await markPaymentAttemptsApproved({
-      provider,
-      reference,
-      gatewayTransactionId,
-      payload: rawPayload
-    })
-
-    return existingPayment
-  }
-
-  const receiptNumber = generateReceiptNumber(reference)
+  const receiptNumber = generateReceiptNumber(reference, gatewayTransactionId)
   const receiptGeneratedAt = new Date().toISOString()
-  const paymentData = await hasuraRequest(
-    `
+  if (!payment) {
+    try {
+      const paymentData = await hasuraRequest(
+        `
       mutation InsertApprovedPayment($object: pagos_insert_input!) {
         insert_pagos_one(object: $object) {
           id
@@ -971,53 +770,47 @@ export async function registerApprovedPayment({
         }
       }
     `,
-    {
-      object: {
-        orden_pago_id: order.id,
-        cod_cliente: order.cod_cliente,
-        documento: order.documento,
-        referencia: reference,
-        proveedor: provider,
-        transaccion_pasarela_id: gatewayTransactionId,
-        total_centavos: amountInCents,
-        moneda: currency,
-        estado: 'aprobado',
-        confirmado_en: new Date().toISOString(),
-        comprobante_numero: receiptNumber,
-        comprobante_pdf_path: `/api/payments/receipts/${receiptNumber}.pdf`,
-        comprobante_pdf_url: `/api/payments/receipts/${receiptNumber}.pdf`,
-        comprobante_generado_en: receiptGeneratedAt,
-        payload_pasarela: jsonText(rawPayload)
-      }
-    }
-  )
-
-  const payment = paymentData.insert_pagos_one
-  const details = await getOrderDetails(order.id)
-
-  if (details.length > 0) {
-    await hasuraRequest(
-      `
-        mutation InsertPaymentApplications($objects: [pagos_aplicados_insert_input!]!) {
-          insert_pagos_aplicados(objects: $objects) {
-            affected_rows
+        {
+          object: {
+            id: stableId('payment', provider, gatewayTransactionId),
+            orden_pago_id: order.id,
+            cod_cliente: order.cod_cliente,
+            documento: order.documento,
+            referencia: reference,
+            proveedor: provider,
+            transaccion_pasarela_id: gatewayTransactionId,
+            total_centavos: amountInCents,
+            moneda: currency,
+            estado: 'aprobado',
+            confirmado_en: new Date().toISOString(),
+            comprobante_numero: receiptNumber,
+            comprobante_pdf_path: `/api/payments/receipts/${receiptNumber}.pdf`,
+            comprobante_pdf_url: `/api/payments/receipts/${receiptNumber}.pdf`,
+            comprobante_generado_en: receiptGeneratedAt,
+            payload_pasarela: jsonText(rawPayload)
           }
         }
-      `,
-      {
-        objects: details.map(detail => ({
-          pago_id: payment.id,
-          orden_pago_detalle_id: detail.id,
-          serie: detail.serie,
-          empresa: detail.empresa,
-          numero: detail.numero,
-          importe_centavos: detail.importe_centavos
-        }))
-      }
-    )
+      )
+      if (!persistentId(paymentData.insert_pagos_one?.id)) throw persistenceError()
+      // Leer tambien los campos de identidad para verificar cualquier reintento.
+      payment = await findExistingPayment(provider, gatewayTransactionId)
+    } catch (error) {
+      payment = await findExistingPayment(provider, gatewayTransactionId)
+      if (!payment) throw error
+    }
   }
-
-  await hasuraRequest(
+  if (
+    !payment ||
+    payment.orden_pago_id !== order.id ||
+    payment.referencia !== reference ||
+    Number(payment.total_centavos) !== Number(amountInCents) ||
+    payment.moneda !== currency
+  ) {
+    throw new Error('La transaccion guardada no coincide con la orden de pago.')
+  }
+  await ensurePaymentApplications(payment, details)
+  await markPaymentAttemptsApproved({ provider, reference, gatewayTransactionId, payload: rawPayload })
+  const updated = await hasuraRequest(
     `
       mutation MarkOrderPaid($id: uniqueidentifier!, $updatedAt: datetimeoffset!) {
         update_ordenes_pago_by_pk(
@@ -1031,12 +824,7 @@ export async function registerApprovedPayment({
     { id: order.id, updatedAt: new Date().toISOString() }
   )
 
-  await markPaymentAttemptsApproved({
-    provider,
-    reference,
-    gatewayTransactionId,
-    payload: rawPayload
-  })
+  if (updated.update_ordenes_pago_by_pk?.id !== order.id) throw persistenceError()
 
   return payment
 }

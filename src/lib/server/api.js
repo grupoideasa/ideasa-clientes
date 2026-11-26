@@ -12,7 +12,7 @@ export function allowMethods(req, res, methods) {
 export function requireClientSession(req, res) {
   const session = getClientSession(req)
 
-  if (!session) {
+  if (!session || (!sessionHasRole(session, 'cliente') && !sessionHasRole(session, 'admin_clientes'))) {
     res.status(401).json({ error: 'Sesión no válida.' })
 
     return null

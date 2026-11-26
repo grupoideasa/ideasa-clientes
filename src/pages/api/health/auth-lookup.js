@@ -1,5 +1,5 @@
 import { allowMethods } from '../../../lib/server/api'
-import { findAdminByEmail } from '../../../lib/server/admin-data'
+import { findPortalStaffByEmail } from '../../../lib/server/admin-data'
 import { findClientByDocument } from '../../../lib/server/client-data'
 import { isHealthcheckAuthorized } from '../../../lib/server/healthcheck'
 import { isEmailIdentifier, maskEmail, normalizeDocument, normalizeEmail } from '../../../lib/server/otp'
@@ -50,7 +50,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const account = isAdminLogin ? await findAdminByEmail(identifier) : await findClientByDocument(identifier)
+    const account = isAdminLogin ? await findPortalStaffByEmail(identifier) : await findClientByDocument(identifier)
 
     res.status(200).json({
       ok: true,

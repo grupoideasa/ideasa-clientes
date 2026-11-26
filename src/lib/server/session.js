@@ -83,7 +83,7 @@ export function createAdminSessionCookie(admin) {
       email: admin.email,
       nombre: admin.nombre,
       rol: admin.rol,
-      roles: ['admin_clientes'],
+      roles: [admin.rol === 'admin' ? 'admin_clientes' : 'vendedor_pedidos'],
       exp: expiresAt
     })
   )

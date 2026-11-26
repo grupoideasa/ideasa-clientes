@@ -6,7 +6,8 @@ El cliente no entra a Hasura. El navegador solo llama endpoints propios del port
 
 ```text
 Cliente -> Portal clientes -> API propia -> Hasura/base de datos
-Cliente -> Portal clientes -> API propia -> Wompi/Mercado Pago
+Cliente -> Portal clientes -> API propia -> Wompi
+Cliente -> Portal clientes -> API propia -> Bre-B manual -> Revision admin
 Cliente -> Portal clientes -> API propia -> API REST facturacion electronica
 Pasarela -> Webhook API propia -> valida pago -> registra resultado
 ```
@@ -35,16 +36,17 @@ Pasarela -> Webhook API propia -> valida pago -> registra resultado
 1. El cliente selecciona facturas en `/clientes/facturas`.
 2. `/api/client/payment-orders` vuelve a consultar `CXC_EDADES` y verifica que cada factura pertenezca a una cuenta de la sesión (`CODCLIENTE + EMPRESA`).
 3. Crea `ordenes_pago` y `ordenes_pago_detalle`; cada detalle conserva `empresa` para diferenciar `002` y `003`.
-4. `/api/payments/create-attempt` crea el intento con Wompi o Mercado Pago.
+4. `/api/payments/create-attempt` crea el intento exclusivamente con Wompi.
    - En Wompi, la orden debe contener facturas de una sola empresa y el backend escoge credenciales por `002` o `003`.
    - Si el cliente selecciona facturas de ambas empresas, la interfaz muestra una accion de pago por empresa.
 5. La pasarela redirige a `/clientes/pagos/resultado` solo como feedback visual.
 6. La confirmación real ocurre por webhook:
    - Wompi: `/api/webhooks/wompi`
-   - Mercado Pago: `/api/webhooks/mercadopago`
 7. El webhook valida firma, referencia, monto, moneda y estado.
 8. Si el pago queda aprobado, registra `pagos` y `pagos_aplicados`.
 9. Cartera no se modifica directamente; queda lista para conciliación contable o integración posterior.
+
+Bre-B / QR utiliza `/api/client/manual-payments` y el panel `/admin-clientes/pagos-manuales`, con comprobantes privados y aprobacion manual. Ver `pagos-manuales.md`. No se confirma por webhook ni por abrir WhatsApp. Las APIs de pasarela rechazan proveedores no habilitados. Los registros de proveedores anteriores se conservan solo como historial.
 
 ## Admin clientes
 
@@ -89,13 +91,6 @@ Wompi:
 - Concatena valores, `timestamp` y el secreto de eventos configurado para `002` o `003`.
 - Calcula SHA256 y compara en tiempo constante.
 
-Mercado Pago:
-
-- Usa `x-signature`, `x-request-id` y `data.id`.
-- Arma el manifiesto `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`.
-- Calcula HMAC-SHA256 con `MERCADOPAGO_WEBHOOK_SECRET`.
-- Consulta `GET /v1/payments/{id}` antes de registrar un pago aprobado.
-
 ## Variables
 
 ```text
@@ -121,8 +116,11 @@ WOMPI_PRIVATE_KEY_003
 WOMPI_INTEGRITY_SECRET_003
 WOMPI_EVENTS_SECRET_003
 
-MERCADOPAGO_ACCESS_TOKEN
-MERCADOPAGO_WEBHOOK_SECRET
+BREB_KEY_002
+BREB_KEY_003
+BREB_QR_PATH_002
+BREB_QR_PATH_003
+MANUAL_PAYMENTS_WHATSAPP
 
 FACTURACION_API_URL
 FACTURACION_API_KEY

@@ -139,7 +139,7 @@ export default function FacturasPage({ session }) {
     setSelected(current => ({ ...current, [invoiceId]: !current[invoiceId] }))
   }
 
-  const splitWompiPayment = provider === 'wompi' && selectedInvoiceGroups.length > 1
+  const splitCompanyPayment = ['wompi', 'manual'].includes(provider) && selectedInvoiceGroups.length > 1
   const paying = Boolean(payingKey)
 
   async function startPayment(invoicesForPayment = selectedInvoices, paymentKey = 'selected') {
@@ -149,7 +149,7 @@ export default function FacturasPage({ session }) {
     setError('')
 
     try {
-      const orderPayload = await apiFetch('/api/client/payment-orders', {
+      const orderPayload = await apiFetch(provider === 'manual' ? '/api/client/manual-payments' : '/api/client/payment-orders', {
         method: 'POST',
         body: JSON.stringify({
           provider,
@@ -160,6 +160,10 @@ export default function FacturasPage({ session }) {
           }))
         })
       })
+      if (provider === 'manual') {
+        window.location.href = `/clientes/pagos/manual/${orderPayload.payment.id}`
+        return
+      }
       const attemptPayload = await apiFetch('/api/payments/create-attempt', {
         method: 'POST',
         body: JSON.stringify({ orderId: orderPayload.order.id, provider })
@@ -180,7 +184,7 @@ export default function FacturasPage({ session }) {
       <PageHeader
         eyebrow='Cartera'
         title='Facturas pendientes de pago'
-        description='Selecciona una o varias facturas para pagar en las pasarelas de pago: Wompi o Mercado Pago.'
+        description='Facturas y saldos pendientes por empresa.'
         actions={
           <div className='segmented-control' aria-label='Pasarela'>
             <button className={provider === 'wompi' ? 'active' : ''} type='button' onClick={() => setProvider('wompi')}>
@@ -191,17 +195,8 @@ export default function FacturasPage({ session }) {
               </svg>
               Wompi
             </button>
-            <button
-              className={provider === 'mercadopago' ? 'active' : ''}
-              type='button'
-              onClick={() => setProvider('mercadopago')}
-            >
-              <svg className='payment-provider-icon' viewBox='0 0 24 24' aria-hidden='true'>
-                <path d='M4 7h15a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7Z' />
-                <path d='M16 7V5a2 2 0 0 0-2-2H5a3 3 0 0 0-3 3v1' />
-                <path d='M17 13h.01' />
-              </svg>
-              Mercado Pago
+            <button className={provider === 'manual' ? 'active' : ''} type='button' disabled={paying} onClick={() => setProvider('manual')}>
+              Bre-B / QR
             </button>
           </div>
         }
@@ -275,8 +270,8 @@ export default function FacturasPage({ session }) {
           <span>Total a pagar</span>
           <strong>{formatCurrency(total)}</strong>
         </div>
-        {splitWompiPayment ? (
-          <div className='payment-split-actions' aria-label='Pagos Wompi por empresa'>
+        {splitCompanyPayment ? (
+          <div className='payment-split-actions' aria-label='Pagos por empresa'>
             {selectedInvoiceGroups.map(group => {
               const key = group.empresa || group.empresaNombre
 
@@ -290,7 +285,7 @@ export default function FacturasPage({ session }) {
                 >
                   {payingKey === key
                     ? 'Creando pago...'
-                    : `Pagar ${group.empresaNombre} - ${formatCurrency(group.total)}`}
+                    : `Pagar ${provider === 'manual' ? 'por Bre-B: ' : ''}${group.empresaNombre} - ${formatCurrency(group.total)}`}
                 </button>
               )
             })}
@@ -302,7 +297,7 @@ export default function FacturasPage({ session }) {
             disabled={selectedInvoices.length === 0 || paying}
             onClick={() => startPayment(selectedInvoices)}
           >
-            {paying ? 'Creando pago...' : 'Pagar selección'}
+            {paying ? 'Creando pago...' : provider === 'manual' ? 'Pagar por Bre-B / QR' : 'Pagar selección'}
           </button>
         )}
       </section>

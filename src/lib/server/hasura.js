@@ -1,6 +1,6 @@
 import { requireEnv } from './env'
 
-export async function hasuraRequest(query, variables = {}) {
+export async function hasuraRequest(query, variables = {}, { sensitive = false } = {}) {
   const endpoint = requireEnv('HASURA_GRAPHQL_ENDPOINT')
   const adminSecret = requireEnv('HASURA_ADMIN_SECRET')
 
@@ -18,7 +18,7 @@ export async function hasuraRequest(query, variables = {}) {
   if (!response.ok || payload.errors) {
     console.error('Hasura request failed', {
       status: response.status,
-      errors: payload.errors
+      errors: sensitive ? payload.errors?.map(error => ({ code: error.extensions?.code })) : payload.errors
     })
 
     throw new Error('No pudimos consultar la información en este momento.')

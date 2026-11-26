@@ -16,31 +16,40 @@ const SELLER_FIELDS = `
 `
 
 function normalizeRole(value) {
-  return String(value || '').trim().toLowerCase()
+  return String(value || '')
+    .trim()
+    .toLowerCase()
 }
 
 function isActiveSeller(row) {
   const activo = row?.ACTIVO
-  const descatalogado = String(row?.DESCATALOGADO || '').trim().toUpperCase()
+  const descatalogado = String(row?.DESCATALOGADO || '')
+    .trim()
+    .toUpperCase()
 
-  return activo !== false && activo !== 0 && activo !== '0' && descatalogado !== 'T'
+  return (
+    activo !== false &&
+    activo !== 0 &&
+    !['0', 'F', 'N'].includes(String(activo).trim().toUpperCase()) &&
+    descatalogado !== 'T'
+  )
 }
 
-function toAdmin(row) {
-  if (!row || normalizeRole(row.PROVINCIA) !== ADMIN_ROLE || !isActiveSeller(row)) return null
+function toPortalStaff(row) {
+  if (!row || !isActiveSeller(row)) return null
 
   return {
     codVendedor: row.CODVENDEDOR,
     email: normalizeEmail(row.EMAIL),
     nombre: row.NOMVENDEDOR || row.NOMBRECORTO || row.EMAIL,
     nombreCorto: row.NOMBRECORTO,
-    rol: ADMIN_ROLE,
+    rol: normalizeRole(row.PROVINCIA) === ADMIN_ROLE ? ADMIN_ROLE : 'vendedor_pedidos',
     telefono: row.TELEFONO || row.MOBIL,
     activo: true
   }
 }
 
-export async function findAdminByEmail(email) {
+export async function findPortalStaffByEmail(email) {
   const normalizedEmail = normalizeEmail(email)
 
   if (!normalizedEmail) return null
@@ -62,7 +71,7 @@ export async function findAdminByEmail(email) {
   return (
     (data.VENDEDORES || [])
       .filter(row => normalizeEmail(row.EMAIL) === normalizedEmail)
-      .map(toAdmin)
+      .map(toPortalStaff)
       .find(Boolean) || null
   )
 }

@@ -42,22 +42,22 @@ export default function AdminLoginPage() {
   }
 
   return (
-    <AuthShell title="Admin clientes" eyebrow="Ingreso interno">
+    <AuthShell title='Admin clientes' eyebrow='Ingreso interno'>
       <h2>Accede al panel interno</h2>
-      <p className="muted">Ingresa tu correo corporativo registrado como vendedor admin.</p>
-      <form className="stacked-form" onSubmit={submit}>
-        <label htmlFor="email">Correo corporativo</label>
+      <p className='muted'>Ingresa tu correo corporativo registrado como vendedor o administrador.</p>
+      <form className='stacked-form' onSubmit={submit}>
+        <label htmlFor='email'>Correo corporativo</label>
         <input
-          id="email"
-          name="email"
-          type="email"
-          autoComplete="username"
+          id='email'
+          name='email'
+          type='email'
+          autoComplete='username'
           value={email}
           onChange={event => setEmail(event.target.value)}
-          placeholder="usuario@ideasa.com"
+          placeholder='usuario@ideasa.com'
           required
         />
-        <button type="submit" className="primary-button" disabled={loading}>
+        <button type='submit' className='primary-button' disabled={loading}>
           {loading ? 'Validando...' : 'Enviar código'}
         </button>
       </form>
@@ -67,7 +67,7 @@ export default function AdminLoginPage() {
           El código va al correo registrado en la empresa: <strong>{emailHint}</strong>.
         </Notice>
       ) : null}
-      <Notice type="error">{error}</Notice>
+      <Notice type='error'>{error}</Notice>
     </AuthShell>
   )
 }
