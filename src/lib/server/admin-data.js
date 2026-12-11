@@ -27,11 +27,15 @@ function isActiveSeller(row) {
     .trim()
     .toUpperCase()
 
+  if (['T', 'TRUE', '1'].includes(descatalogado)) return false
+
+  // El ERP no usa ACTIVO para determinar el acceso de administradores.
+  if (normalizeRole(row?.PROVINCIA) === ADMIN_ROLE) return true
+
   return (
     activo !== false &&
     activo !== 0 &&
-    !['0', 'F', 'N'].includes(String(activo).trim().toUpperCase()) &&
-    descatalogado !== 'T'
+    !['0', 'F', 'N'].includes(String(activo).trim().toUpperCase())
   )
 }
 
