@@ -49,7 +49,7 @@ npm run dev
 
 ## Metodos de pago
 
-Solo estan habilitados Wompi y Bre-B / QR. Wompi utiliza credenciales separadas para las empresas `002` y `003`; cada orden pertenece a una sola empresa. Bre-B es manual, con QR oficial por empresa, comprobante privado y revision del administrador.
+Los cobros reales habilitados son Wompi y Bre-B / QR. Wompi utiliza credenciales separadas para las empresas `002` y `003`; cada orden pertenece a una sola empresa. Bre-B es manual, con QR oficial por empresa, comprobante privado y revision del administrador. Bold utiliza exclusivamente las llaves TEST de Boton de pagos para ambas empresas: registra ordenes e intentos como `bold_test`, abre el SDK oficial y permite consultar el resultado sin aplicar pruebas a cartera real. Ver [Bold en pruebas](docs/bold-003.md).
 
 Mercado Pago fue retirado: no hay checkout ni webhook activo para ese proveedor. Los registros historicos se conservan, incluidos sus comprobantes. Las APIs rechazan proveedores retirados o desconocidos, en lugar de convertirlos automaticamente en pagos Wompi.
 

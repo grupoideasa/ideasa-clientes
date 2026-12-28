@@ -238,7 +238,7 @@ export function generateReceiptNumber(reference, transactionId) {
 }
 
 export async function createPaymentOrder({ codCliente, documento, invoices, provider }) {
-  if (provider !== 'wompi') throw new Error('Solo Wompi esta habilitado para pagos por pasarela.')
+  if (!['wompi', 'bold_test'].includes(provider)) throw new Error('Solo Wompi y Bold de pruebas estan habilitados para pagos por pasarela.')
 
   const amountInCents = invoices.reduce((total, invoice) => total + invoice.importeCentavos, 0)
 
@@ -467,7 +467,7 @@ export async function getPaymentReceiptByNumber(receiptNumber, codClientes) {
 }
 
 export async function insertPaymentAttempt({ order, provider, checkoutUrl, providerPayload }) {
-  if (!persistentId(order?.id) || order.persistenceSkipped || provider !== 'wompi') throw persistenceError()
+  if (!persistentId(order?.id) || order.persistenceSkipped || !['wompi', 'bold_test'].includes(provider)) throw persistenceError()
   const data = await hasuraRequest(
     `
         mutation InsertPaymentAttempt($object: intentos_pago_insert_input!) {

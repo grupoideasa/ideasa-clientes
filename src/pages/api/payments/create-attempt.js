@@ -1,4 +1,5 @@
 import { allowMethods, requireClientSession, sendApiError } from '../../../lib/server/api'
+import { boldTestCheckout } from '../../../lib/server/bold'
 import {
   createWompiCheckoutUrl,
   getPaymentOrderCompanyForWompi,
@@ -16,7 +17,7 @@ export default async function handler(req, res) {
   try {
     const provider = req.body?.provider ?? 'wompi'
 
-    if (provider !== 'wompi') {
+    if (!['wompi', 'bold'].includes(provider)) {
       res.status(400).json({ error: 'Metodo no disponible. Usa Wompi o el flujo de pago manual Bre-B.' })
       return
     }
@@ -36,7 +37,7 @@ export default async function handler(req, res) {
       return
     }
 
-    if (order.proveedor_preferido !== 'wompi') {
+    if (order.proveedor_preferido !== (provider === 'bold' ? 'bold_test' : 'wompi')) {
       res
         .status(409)
         .json({ error: 'Esta orden pertenece a un metodo retirado. Crea un nuevo pago desde tus facturas.' })
@@ -44,6 +45,22 @@ export default async function handler(req, res) {
     }
 
     const wompiCompanyCode = await getPaymentOrderCompanyForWompi(order.id, order.total_centavos)
+    if (provider === 'bold') {
+      const config = boldTestCheckout(order, wompiCompanyCode)
+      const attempt = await insertPaymentAttempt({
+        order,
+        provider: 'bold_test',
+        checkoutUrl: config.redirectionUrl,
+        providerPayload: {
+          company: wompiCompanyCode,
+          environment: 'test',
+          reference: order.referencia,
+          amount: config.amount
+        }
+      })
+      res.status(201).json({ boldConfig: config, attempt })
+      return
+    }
     const checkout = createWompiCheckoutUrl({
       reference: order.referencia,
       amountInCents: order.total_centavos,

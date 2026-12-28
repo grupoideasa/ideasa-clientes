@@ -86,7 +86,7 @@ export default function PagosPage({ session }) {
             <tbody>
               {history.ordenes.map(order => (
                 <tr key={order.id}>
-                  <td>{order.referencia}</td>
+                  <td>{order.proveedor_preferido === 'bold_test' ? <Link className='table-action-link' href={`/clientes/pagos/resultado?provider=bold_test&orderId=${encodeURIComponent(order.id)}`}>{order.referencia}</Link> : order.referencia}</td>
                   <td>{order.proveedor_preferido || '-'}</td>
                   <td>
                     <span className='status-pill'>{order.estado}</span>

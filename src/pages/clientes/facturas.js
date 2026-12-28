@@ -5,6 +5,7 @@ import PageHeader from '../../components/PageHeader'
 import PortalLayout from '../../components/PortalLayout'
 import { withClientSession } from '../../components/ProtectedPage'
 import { apiFetch } from '../../lib/client/api'
+import { openBoldTest } from '../../lib/client/bold'
 import { formatCurrency, formatDate } from '../../lib/format'
 
 export const getServerSideProps = withClientSession()
@@ -139,11 +140,17 @@ export default function FacturasPage({ session }) {
     setSelected(current => ({ ...current, [invoiceId]: !current[invoiceId] }))
   }
 
-  const splitCompanyPayment = ['wompi', 'manual'].includes(provider) && selectedInvoiceGroups.length > 1
+  const splitCompanyPayment = ['wompi', 'manual', 'bold'].includes(provider) && selectedInvoiceGroups.length > 1
+  const hasBoldCompany = (profile?.client?.accounts || session?.accounts || []).some(account => ['002', '003'].includes(account.empresa)) || invoices.some(invoice => ['002', '003'].includes(invoice.empresa))
+  const boldUnavailable = provider === 'bold' && new Set(selectedInvoices.map(invoice => invoice.empresa)).size > 1
   const paying = Boolean(payingKey)
 
   async function startPayment(invoicesForPayment = selectedInvoices, paymentKey = 'selected') {
     if (!Array.isArray(invoicesForPayment) || invoicesForPayment.length === 0) return
+    if (provider === 'bold' && new Set(invoicesForPayment.map(invoice => invoice.empresa)).size !== 1) {
+      setError('Selecciona facturas de una sola empresa para Bold.')
+      return
+    }
 
     setPayingKey(paymentKey)
     setError('')
@@ -169,6 +176,11 @@ export default function FacturasPage({ session }) {
         body: JSON.stringify({ orderId: orderPayload.order.id, provider })
       })
 
+      if (provider === 'bold') {
+        await openBoldTest(attemptPayload.boldConfig)
+        setPayingKey('')
+        return
+      }
       window.location.href = attemptPayload.checkoutUrl
     } catch (requestError) {
       setError(requestError.message)
@@ -198,10 +210,16 @@ export default function FacturasPage({ session }) {
             <button className={provider === 'manual' ? 'active' : ''} type='button' disabled={paying} onClick={() => setProvider('manual')}>
               Bre-B / QR
             </button>
+            {hasBoldCompany ? (
+              <button aria-label='Bold' title='Bold · Pruebas 002 y 003' className={provider === 'bold' ? 'active' : ''} type='button' disabled={paying} onClick={() => setProvider('bold')}>
+                <img src='/images/payments/bold-official.svg' alt='' width='68' height='24' />
+              </button>
+            ) : null}
           </div>
         }
       />
       <Notice type='error'>{error}</Notice>
+      {provider === 'bold' ? <Notice>Bold · Ambiente de pruebas · No se aplica a cartera real</Notice> : null}
       {loading ? (
         <div className='request-progress data-progress' role='status' aria-live='polite'>
           <div className='request-progress-header'>
@@ -285,7 +303,7 @@ export default function FacturasPage({ session }) {
                 >
                   {payingKey === key
                     ? 'Creando pago...'
-                    : `Pagar ${provider === 'manual' ? 'por Bre-B: ' : ''}${group.empresaNombre} - ${formatCurrency(group.total)}`}
+                    : `Pagar ${provider === 'manual' ? 'por Bre-B: ' : provider === 'bold' ? 'por Bold: ' : ''}${group.empresaNombre} - ${formatCurrency(group.total)}`}
                 </button>
               )
             })}
@@ -294,10 +312,10 @@ export default function FacturasPage({ session }) {
           <button
             type='button'
             className='primary-button'
-            disabled={selectedInvoices.length === 0 || paying}
+            disabled={selectedInvoices.length === 0 || paying || boldUnavailable}
             onClick={() => startPayment(selectedInvoices)}
           >
-            {paying ? 'Creando pago...' : provider === 'manual' ? 'Pagar por Bre-B / QR' : 'Pagar selección'}
+            {paying ? 'Creando pago...' : provider === 'manual' ? 'Pagar por Bre-B / QR' : provider === 'bold' ? 'Pagar por Bold' : 'Pagar selección'}
           </button>
         )}
       </section>

@@ -50,6 +50,7 @@ async function main() {
   async function route(filename) {
     const mod = new vm.SourceTextModule(fs.readFileSync(filename, 'utf8'), { context })
     await mod.link(async specifier => {
+      if (specifier.endsWith('/bold')) return synthetic({ boldTestKeys: () => ({}), boldTestCheckout: () => ({}) })
       if (specifier.endsWith('/api'))
         return synthetic({
           allowMethods: () => true,
@@ -112,6 +113,13 @@ async function main() {
     assert.equal(calls.filter(call => call[0] === 'checkout').at(-1)[1].companyCode, company)
   }
   orderProvider = 'mercadopago'
+  for (company of ['002', '003']) {
+    const beforeBold = calls.length
+    const response = await invoke(orders, { provider: 'bold', invoices: [{ empresa: company, serie: 'QA', numero: '1' }] })
+    assert.equal(response.statusCode, 201)
+    assert.equal(calls.length, beforeBold + 1)
+    assert.equal(calls.at(-1)[1].provider, 'bold_test')
+  }
   const before = calls.filter(call => call[0] === 'attempt').length
   assert.equal((await invoke(attempts, { provider: 'wompi', orderId: 'historical' })).statusCode, 409)
   assert.equal(calls.filter(call => call[0] === 'attempt').length, before)
